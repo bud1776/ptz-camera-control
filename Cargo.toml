@@ -1,0 +1,27 @@
+[package]
+name = "ptz-control"
+version = "2.0.0"
+edition = "2021"
+description = "PTZ camera control (VISCA over IP) with live state sync"
+license = "Unlicense"
+
+[[bin]]
+name = "ptz-control"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+raw-window-handle = "0.6"
+# OBS link (obs-websocket 5, built into OBS 28+): plain ws:// on this network, password auth.
+tungstenite = "0.24"
+sha2 = "0.10"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
+
+[profile.release]
+opt-level = 3

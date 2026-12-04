@@ -1,0 +1,9 @@
+# Build output
+/target/
+# Release zip (uploaded to the GitHub release, not kept in the repository)
+/dist/
+# Machine-specific build settings (local dlltool path)
+/.cargo/
+# Screenshots from checks (some show the venue through preset pictures)
+/shots/
+shot-*.png
