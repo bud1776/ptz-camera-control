@@ -9,8 +9,8 @@ app this works with.
 
 ## Download
 
-Get `ptz-control-<version>-windows-x64.zip` from the [Releases](../../releases) page, unzip it
-anywhere and run `ptz-control.exe`. No installer, nothing else to install. Settings are kept in
+Get `ptz-control-<version>-windows-x64.exe` from the [Releases](../../releases) page and run it,
+or the `.zip` (same program plus README and license). No installer, nothing else to install. Settings are kept in
 `%APPDATA%\PTZ Control Rust\config.json`.
 
 Set up your cameras in **Settings > Camera Setup** (name and IP address; VISCA over TCP port 5678).

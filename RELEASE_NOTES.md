@@ -2,8 +2,9 @@
 
 First release of the Rust rewrite of the PTZOptics Control App (1.4.1) for Windows.
 
-**Download:** `ptz-control-2.0.0-windows-x64.zip` below. Unzip and run `ptz-control.exe`, then
-add your cameras in Settings > Camera Setup.
+**Download:** `ptz-control-2.0.0-windows-x64.exe` below and run it (nothing to install), or the
+`.zip` (the same program with the README and license). Then add your cameras in
+Settings > Camera Setup. Windows may warn that the program isn't signed: More info > Run anyway.
 
 ## Highlights
 
