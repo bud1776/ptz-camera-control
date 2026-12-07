@@ -7,6 +7,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to build for and attach to (e.g. v2.2.0); empty = just build
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -18,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref }}
 
       - name: Build tools
         run: |
@@ -34,10 +39,10 @@ jobs:
         run: bash packaging/linux/build.sh
 
       - name: Attach to the release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/*-linux-amd64.deb dist/*-linux-x86_64.AppImage --clobber
+        run: gh release upload "${{ github.event.release.tag_name || inputs.tag }}" dist/*-linux-amd64.deb dist/*-linux-x86_64.AppImage --clobber --repo "${{ github.repository }}"
 
       - uses: actions/upload-artifact@v4
         with:
