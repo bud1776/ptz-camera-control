@@ -85,7 +85,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "Drag a window edge to make everything bigger or smaller; the layout always fits without scroll bars.",
             "The picture button at the top shows a still from the selected camera that refreshes every half second.",
             "The status bar shows the camera's connection, its focus state and anything the app needs to tell you.",
-            "Settings are saved as you go, in %APPDATA%\\PTZ Control Rust\\config.json.",
+            "Settings are saved as you go; Help > About shows where.",
         ],
     ),
 ];

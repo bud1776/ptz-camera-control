@@ -489,7 +489,22 @@ impl PtzApp {
     /// Handle shortcut key presses/releases since the last frame.
     fn handle_keys(&mut self, ctx: &egui::Context, st: &CamState) {
         let Some(rx) = &self.key_rx else { return };
-        let events: Vec<_> = rx.try_iter().collect();
+        let mut events: Vec<_> = rx.try_iter().collect();
+        if !cfg!(windows) {
+            // Mac (and others): no system-wide keyboard reader, so the window's own key presses
+            // are used (shortcuts work while this window is in front), as Windows key codes so
+            // saved shortcuts mean the same keys on both.
+            events.extend(ctx.input(|i| {
+                i.raw
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Key { key, pressed, repeat: false, modifiers, .. } => vk_of(*key).map(|vk| crate::hotkeys::KeyEvent { vk, down: *pressed, ctrl: modifiers.ctrl || modifiers.mac_cmd, shift: modifiers.shift, alt: modifiers.alt }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
         for ev in events {
             if crate::hotkeys::is_modifier(ev.vk) {
                 continue;
@@ -1086,12 +1101,17 @@ impl PtzApp {
             .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| {
             changed |= ui.checkbox(&mut self.cfg.macros_enabled, "Use keyboard shortcuts").changed();
-            ui.horizontal(|ui| {
-                changed |= ui.radio_value(&mut self.cfg.macros_global, false, "Only when this window is active").changed();
-                changed |= ui
-                    .radio_value(&mut self.cfg.macros_global, true, "Always, even when another program is in front")
-                    .changed();
-            });
+            if cfg!(windows) {
+                ui.horizontal(|ui| {
+                    changed |= ui.radio_value(&mut self.cfg.macros_global, false, "Only when this window is active").changed();
+                    changed |= ui
+                        .radio_value(&mut self.cfg.macros_global, true, "Always, even when another program is in front")
+                        .changed();
+                });
+            } else {
+                // macOS only lets an app read keys typed into its own windows.
+                ui.label(RichText::new("Shortcuts work while this window is in front (Cmd counts as Ctrl).").color(DIM));
+            }
             ui.label(
                 RichText::new("Click Set, then press the key (with Ctrl/Alt/Shift if you like). Esc cancels. Movement keys move while held.")
                     .size(11.5)
@@ -2840,4 +2860,50 @@ mod scaled_popup_tests {
         let p = seen.expect("press not seen on the scaled layer");
         assert!((p.x - 200.0).abs() < 0.5 && (p.y - 120.0).abs() < 0.5, "{p:?}");
     }
+}
+/// The Windows key code for a key (keyboard shortcuts are saved as Windows key codes).
+#[cfg_attr(windows, allow(dead_code))]
+fn vk_of(k: egui::Key) -> Option<u32> {
+    use egui::Key::*;
+    let letters = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z];
+    if let Some(i) = letters.iter().position(|x| *x == k) {
+        return Some(0x41 + i as u32);
+    }
+    let digits = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+    if let Some(i) = digits.iter().position(|x| *x == k) {
+        return Some(0x30 + i as u32);
+    }
+    let fkeys = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24];
+    if let Some(i) = fkeys.iter().position(|x| *x == k) {
+        return Some(0x70 + i as u32);
+    }
+    Some(match k {
+        ArrowLeft => 0x25,
+        ArrowUp => 0x26,
+        ArrowRight => 0x27,
+        ArrowDown => 0x28,
+        Space => 0x20,
+        Enter => 0x0D,
+        Tab => 0x09,
+        Backspace => 0x08,
+        Escape => 0x1B,
+        Home => 0x24,
+        End => 0x23,
+        PageUp => 0x21,
+        PageDown => 0x22,
+        Insert => 0x2D,
+        Delete => 0x2E,
+        Semicolon => 0xBA,
+        Equals | Plus => 0xBB,
+        Comma => 0xBC,
+        Minus => 0xBD,
+        Period => 0xBE,
+        Slash => 0xBF,
+        Backtick => 0xC0,
+        OpenBracket => 0xDB,
+        Backslash => 0xDC,
+        CloseBracket => 0xDD,
+        Quote => 0xDE,
+        _ => return None,
+    })
 }

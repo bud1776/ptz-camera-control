@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PTZ Camera Control
+GenericName=PTZ Camera Controller
+Comment=Control PTZOptics and other VISCA-over-IP PTZ cameras
+Exec=ptz-control
+Icon=ptz-control
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=PTZ;camera;VISCA;PTZOptics;OBS;

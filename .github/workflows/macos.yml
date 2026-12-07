@@ -1,0 +1,41 @@
+# Builds the Apple Silicon Mac app on GitHub's Mac build machines and attaches it to each
+# release (the Windows .exe is built and attached on Windows). Can also be started by hand
+# (Actions > macOS app > Run workflow); the app is then kept as a download of that run.
+name: macOS app
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14 # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Test
+        run: cargo test --release --target aarch64-apple-darwin
+
+      - name: Build the app
+        run: bash packaging/macos/bundle.sh
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*-macos-apple-silicon.zip --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: dist/*-macos-apple-silicon.zip

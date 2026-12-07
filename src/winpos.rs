@@ -17,6 +17,7 @@ static DESIGN_H: AtomicU32 = AtomicU32::new(0);
 /// The monitor scaling the window is on now, in DPI (96 = 100 %).
 static DPI: AtomicU32 = AtomicU32::new(96);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+#[cfg_attr(not(windows), allow(dead_code))]
 static HWND_VALUE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Smallest UI scale the window may be resized to, relative to 100 % at the monitor's scaling.
@@ -27,6 +28,7 @@ pub fn set_design(w: f32, h: f32) {
     DESIGN_H.store(h.to_bits(), Ordering::Relaxed);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn design() -> (f32, f32) {
     (f32::from_bits(DESIGN_W.load(Ordering::Relaxed)), f32::from_bits(DESIGN_H.load(Ordering::Relaxed)))
 }

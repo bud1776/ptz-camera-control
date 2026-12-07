@@ -237,10 +237,15 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> PathBuf {
-        let base = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir());
-        base.join("PTZ Control Rust").join("config.json")
+        // Windows: %APPDATA%; Mac: ~/Library/Application Support; elsewhere: ~/.config.
+        let base = if cfg!(target_os = "macos") {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        } else if cfg!(windows) {
+            std::env::var_os("APPDATA").map(PathBuf::from)
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        };
+        base.unwrap_or_else(std::env::temp_dir).join("PTZ Control Rust").join("config.json")
     }
 
     pub fn thumb_path(cam: usize, preset: usize) -> PathBuf {

@@ -118,8 +118,16 @@ pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
 /// The WebSocket server settings of OBS on this computer (port, and the password if one is
 /// required), read from OBS's own settings file, to fill in the form.
 pub fn local_obs_settings() -> Option<(u16, String)> {
-    let dir = std::env::var_os("APPDATA")?;
-    let path = std::path::Path::new(&dir).join("obs-studio").join("plugin_config").join("obs-websocket").join("config.json");
+    // OBS keeps its settings in %APPDATA%\obs-studio (Windows), ~/Library/Application Support/obs-studio
+    // (Mac) or ~/.config/obs-studio (Linux).
+    let base = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library").join("Application Support")
+    } else if cfg!(windows) {
+        std::path::PathBuf::from(std::env::var_os("APPDATA")?)
+    } else {
+        std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config")
+    };
+    let path = base.join("obs-studio").join("plugin_config").join("obs-websocket").join("config.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     let port = v.get("server_port").and_then(Value::as_u64).unwrap_or(4455) as u16;
     let auth = v.get("auth_required").and_then(Value::as_bool).unwrap_or(false);

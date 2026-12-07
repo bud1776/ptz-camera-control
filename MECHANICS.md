@@ -252,6 +252,26 @@ a restart. Stored in `%APPDATA%\PTZ Control Rust\config.json`.
   drags on the pop-up (PTZ_TEST_FRAME_LOG): a slow drag (0.5 s pause after the press) and a fast
   one (moving at once) both gave box 0.2988,0.4846 - 0.6006,0.8977. Idle CPU unchanged (18.8 %
   of one core without vsync, 20.8 % with).
+* **Apple Silicon Mac app** (requested): the code compiles for `aarch64-apple-darwin` (checked
+  here with `cargo check --tests`; linking needs Apple's SDK, so the app is built on a Mac).
+  `packaging/macos/bundle.sh` makes `PTZ Camera Control.app` (Info.plist with the local-network
+  permission text macOS 15 asks for, ad-hoc signed, macOS 11+) and
+  `ptz-control-<ver>-macos-apple-silicon.zip`; `.github/workflows/macos.yml` runs it on GitHub's
+  macos-14 (Apple Silicon) machines on every published release and attaches the zip. Mac
+  differences: settings in `~/Library/Application Support/PTZ Control Rust/`; OBS's settings
+  read from `~/Library/Application Support/obs-studio/`; keyboard shortcuts from the window's own
+  key presses (window in front only; Cmd counts as Ctrl), saved as the same key codes as on
+  Windows; the Windows-only window handling (monitor scaling messages) isn't used.
+* **Linux .deb and AppImage** (requested): Linux builds turn on the window library's X11 and
+  Wayland support (needed: it refused to compile for Linux without one); the code compiles for
+  `x86_64-unknown-linux-gnu` (checked here with `cargo check --tests`; no Linux/WSL on this PC
+  to link and package). `packaging/linux/build.sh` builds `ptz-control-<ver>-linux-amd64.deb`
+  (cargo-deb, `[package.metadata.deb]` in Cargo.toml: program, menu entry, icon, README;
+  depends on libgl1 and libxkbcommon0) and `ptz-control-<ver>-linux-x86_64.AppImage`
+  (appimagetool). `.github/workflows/linux.yml` runs it on GitHub's ubuntu-22.04 machines on
+  every published release and attaches both. Settings in `~/.config/PTZ Control Rust/`; OBS's
+  settings read from `~/.config/obs-studio/`; keyboard shortcuts while the window is in front.
+  App icon: `packaging/linux/ptz-control.png` (256 x 256, drawn for this).
 * **Saving a preset always keeps a focus** (requested: also with AF on): the focus read after
   the save is stored whatever the AF state; if it doesn't arrive within 3 s (busy camera), the
   last focus reading is stored instead of none. Live with AF on, spare preset 60 (deleted after,

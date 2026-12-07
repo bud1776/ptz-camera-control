@@ -1,6 +1,6 @@
 [package]
 name = "ptz-control"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "PTZ camera control (VISCA over IP) with live state sync"
 license = "Unlicense"
@@ -20,8 +20,31 @@ tungstenite = "0.24"
 sha2 = "0.10"
 base64 = "0.22"
 
+# Linux: the window library needs a display system (both, chosen when the app starts).
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["x11", "wayland"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
 
+# Linux .deb (built with cargo-deb on GitHub's Linux machines, see .github/workflows/linux.yml).
+[package.metadata.deb]
+name = "ptz-control"
+maintainer = "PTZ Camera Control project"
+copyright = "Public domain (The Unlicense)"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+Controls PTZOptics and other VISCA-over-IP PTZ cameras: live settings sync, presets at any \
+speed with saved focus, click-to-frame, keyboard shortcuts and an OBS link."""
+section = "video"
+priority = "optional"
+# The window library loads the display and OpenGL libraries when it starts.
+depends = "$auto, libgl1, libxkbcommon0"
+assets = [
+    ["target/release/ptz-control", "usr/bin/", "755"],
+    ["packaging/linux/ptz-control.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/ptz-control.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["README.md", "usr/share/doc/ptz-control/README.md", "644"],
+]
 [profile.release]
 opt-level = 3

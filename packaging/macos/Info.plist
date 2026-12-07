@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>PTZ Camera Control</string>
+    <key>CFBundleDisplayName</key>
+    <string>PTZ Camera Control</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.ptz-camera-control.app</string>
+    <key>CFBundleExecutable</key>
+    <string>ptz-control</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!-- macOS 15 asks before an app may reach devices on the local network (the cameras, OBS). -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>PTZ Camera Control talks to your PTZ cameras (and OBS, if linked) on your local network.</string>
+</dict>
+</plist>

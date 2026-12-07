@@ -1,35 +1,32 @@
-# PTZ Camera Control 2.1.0
+# PTZ Camera Control 2.2.0
 
-**Download:** `ptz-control-2.1.0-windows-x64.exe` below and run it (nothing to install), or the
-`.zip` (the same program with the README and license). Your settings, cameras and presets from
-2.0.0 carry over. Windows may warn that the program isn't signed: More info > Run anyway.
+Now for **Windows, Mac (Apple Silicon) and Linux**.
+
+## Downloads
+
+- **Windows:** `ptz-control-2.2.0-windows-x64.exe` – just run it (or the `.zip`: the same program
+  with the README and license). Windows may say the program isn't signed: More info > Run anyway.
+- **Mac (Apple Silicon, macOS 11 or later):** `ptz-control-2.2.0-macos-apple-silicon.zip` – unzip
+  and drag PTZ Camera Control to Applications. It isn't signed by Apple: the first time,
+  right-click it > Open > Open (or System Settings > Privacy & Security > Open Anyway), and allow
+  it to find devices on your local network.
+- **Linux (x86_64):** `ptz-control-2.2.0-linux-amd64.deb` for Debian, Ubuntu, Mint and similar
+  (open it with your software installer), or `ptz-control-2.2.0-linux-x86_64.AppImage` for any
+  distribution (make it executable and run it). X11 and Wayland.
+
+The Mac and Linux files are built by GitHub a few minutes after this release appears.
 
 ## New
 
-- **Click-to-frame:** a button next to the picture button opens a wide picture of the selected
-  camera in its own window. Zoom the camera all the way out and centre it, click Set, then drag
-  a box on the picture: the camera pans, tilts and zooms to show it, with auto focus on (a click
-  re-centres). A white box shows where the camera points now. Calibrate (about half a minute)
-  makes boxes land more accurately; Reset forgets it; "Lens" sets the camera's full zoom.
-- **OBS:** double-click a live camera's name to allow moving it anyway (its button flashes until
-  any camera name is clicked). Camera selection can follow OBS's Preview in Studio Mode.
-- **Right-click speeds** for pan/tilt, zoom and focus, each set in App Settings.
-- **Help > Instructions & Tips** explains every part of the app.
+- Mac and Linux versions. On Mac and Linux, keyboard shortcuts work while the window is in front
+  (on the Mac, Cmd counts as Ctrl); settings live in the usual place for each system
+  (Help > About shows where), and "Fill in from this computer's OBS" finds OBS's settings there.
+- Help > About shows the version.
 
-## Better
-
-- Presets: auto focus stays on during the move, and the preset's saved focus is set the moment
-  the camera arrives (no pause, and a short, quick focus adjustment).
-- Saving a preset always keeps the current focus, also with auto focus on.
-- Home switches auto focus on before moving.
-- Held moves stop the camera they started, even after switching cameras with a shortcut.
-- Zooming no longer stops by itself while the button is held.
-- Keyboard shortcuts work reliably, also after a button has the keyboard focus.
-- The click-to-frame window moves between monitors with different scaling as smoothly as the
-  main window, and its selection box follows the mouse without lag.
-- The Window menu was removed (the picture button does the same).
+Settings, cameras and presets from earlier versions carry over on Windows.
 
 Tested with PT30X-SDI G2 (firmware 6.3.18 and 6.3.32) and PT20X-ZCAM (7.2.82) cameras and
-OBS 33 (obs-websocket 5.7).
+OBS 33 (obs-websocket 5.7) on Windows. The Mac and Linux versions are new and haven't been tried
+with cameras yet.
 
 Public domain (The Unlicense): free to use, copy, change and share for any purpose.
