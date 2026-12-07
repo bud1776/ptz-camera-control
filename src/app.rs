@@ -2171,7 +2171,7 @@ impl PtzApp {
         if self.show_about {
             let mut open = true;
             egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.label(RichText::new("PTZ Camera Control").strong().size(16.0));
+                ui.label(RichText::new(format!("PTZ Camera Control {}", env!("CARGO_PKG_VERSION"))).strong().size(16.0));
                 ui.label("Controls PTZ cameras over the network using VISCA (TCP port 5678).");
                 ui.label("Settings are stored in:");
                 ui.label(RichText::new(Config::path().display().to_string()).color(DIM).size(12.0));

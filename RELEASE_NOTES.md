@@ -1,34 +1,33 @@
-# PTZ Camera Control 2.0.0
+# PTZ Camera Control 2.1.0
 
-First release of the Rust rewrite of the PTZOptics Control App (1.4.1) for Windows.
+**Download:** `ptz-control-2.1.0-windows-x64.exe` below and run it (nothing to install), or the
+`.zip` (the same program with the README and license). Your settings, cameras and presets from
+2.0.0 carry over. Windows may warn that the program isn't signed: More info > Run anyway.
 
-**Download:** `ptz-control-2.0.0-windows-x64.exe` below and run it (nothing to install), or the
-`.zip` (the same program with the README and license). Then add your cameras in
-Settings > Camera Setup. Windows may warn that the program isn't signed: More info > Run anyway.
+## New
 
-## Highlights
+- **Click-to-frame:** a button next to the picture button opens a wide picture of the selected
+  camera in its own window. Zoom the camera all the way out and centre it, click Set, then drag
+  a box on the picture: the camera pans, tilts and zooms to show it, with auto focus on (a click
+  re-centres). A white box shows where the camera points now. Calibrate (about half a minute)
+  makes boxes land more accurately; Reset forgets it; "Lens" sets the camera's full zoom.
+- **OBS:** double-click a live camera's name to allow moving it anyway (its button flashes until
+  any camera name is clicked). Camera selection can follow OBS's Preview in Studio Mode.
+- **Right-click speeds** for pan/tilt, zoom and focus, each set in App Settings.
+- **Help > Instructions & Tips** explains every part of the app.
 
-- Camera settings stay in sync with the camera all the time, for every camera at once;
-  switching cameras is instant.
-- Speeds are remembered; a Step speed moves the smallest amount per click (right-click = speed 1,
-  Shift + click = one step, mouse wheel over zoom/focus = steps).
-- One auto focus button showing the real state, with an option to turn AF on when zooming.
-- Presets: one SET button, names typed in place, saved focus and optional exposure; presets move
-  at your Preset speed for pan/tilt and zoom on every camera and firmware.
-- White balance by colour temperature (2500–8000 K) or red/blue gain.
-- OSD menu arrow pad.
-- Keyboard shortcuts for cameras, presets, moves, zoom, focus and AF (window-only or any program).
-- OBS link: cameras live in OBS's Program can't be moved (red LIVE indicator); camera selection
-  can follow OBS's Preview in Studio Mode.
-- Scales to any window size and across monitors with different scaling.
+## Better
 
-## Fixes compared with the original app
-
-- Lock focus / exposure no longer lag or show wrong values; answers are never mixed up.
-- Camera state isn't lost when switching cameras.
-- Brightness uses the correct "direct" command.
-- Commands are sent one at a time and retried when the camera is busy, so slower cameras
-  (PT20X-ZCAM) don't drop presets or moves.
+- Presets: auto focus stays on during the move, and the preset's saved focus is set the moment
+  the camera arrives (no pause, and a short, quick focus adjustment).
+- Saving a preset always keeps the current focus, also with auto focus on.
+- Home switches auto focus on before moving.
+- Held moves stop the camera they started, even after switching cameras with a shortcut.
+- Zooming no longer stops by itself while the button is held.
+- Keyboard shortcuts work reliably, also after a button has the keyboard focus.
+- The click-to-frame window moves between monitors with different scaling as smoothly as the
+  main window, and its selection box follows the mouse without lag.
+- The Window menu was removed (the picture button does the same).
 
 Tested with PT30X-SDI G2 (firmware 6.3.18 and 6.3.32) and PT20X-ZCAM (7.2.82) cameras and
 OBS 33 (obs-websocket 5.7).
