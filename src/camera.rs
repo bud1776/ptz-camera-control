@@ -115,6 +115,9 @@ pub enum Cmd {
     /// 	arget: the preset's stored position; when given, the app makes the move itself
     /// (pan/tilt at speed, zoom at a matching speed) instead of the camera's preset recall.
     RecallPreset { num: u8, speed: u8, focus: Option<u16>, exposure: Option<ExposureSnap>, target: Option<PresetPos> },
+    /// Click-to-frame: pan/tilt to a position at `speed` and zoom to a position; `af` switches
+    /// auto focus on first.
+    FrameTo { pan_tilt: Option<(i16, i16)>, zoom: Option<u16>, speed: u8, af: bool },
     SetActive(bool),
     /// App setting "Zoom turns AF on" is off: AF off also locks focus.
     SetLockWhenAfOff(bool),
@@ -214,6 +217,8 @@ struct RecallPending {
     num: u8,
     /// The camera made this move itself: remember where it ended.
     learn: bool,
+    /// An app-made move's destination: arrival is the moment the readings reach it.
+    target: Option<PresetPos>,
     /// Zoom and pan/tilt shown when the recall started (a first reading that differs means the
     /// camera moved, also when it got there before the first reading).
     from_zoom: Option<u16>,
@@ -635,6 +640,23 @@ impl Worker {
                 self.person_took_over_lens();
                 self.set_af(on)
             }
+            Cmd::FrameTo { pan_tilt, zoom, speed, af } => {
+                self.person_took_over_lens();
+                self.pt_target = None;
+                self.zoom_target = None;
+                if af && (self.state.lock().unwrap().af != Some(true) || self.locked != Some(false)) {
+                    self.set_af(true);
+                }
+                let ps = speed.clamp(1, visca::PAN_SPEED_MAX);
+                if let Some((p, t)) = pan_tilt {
+                    self.write(&visca::pan_tilt_absolute(ps, ps.min(visca::TILT_SPEED_MAX), p, t));
+                    self.mark_dirty(Field::PanTilt);
+                }
+                if let Some(z) = zoom {
+                    self.write(&visca::zoom_direct(z));
+                    self.mark_dirty(Field::Zoom);
+                }
+            }
             Cmd::PanTiltDrive { pan_speed, tilt_speed, pan_dir, tilt_dir } => {
                 self.person_took_over_lens();
                 self.pt_target = None;
@@ -736,9 +758,13 @@ impl Worker {
                 if target.is_none() {
                     self.write(&visca::preset_speed(speed));
                 }
-                if focus.is_some() && self.state.lock().unwrap().af != Some(false) {
-                    self.write(&visca::auto_focus(false));
-                    self.apply_value(Field::AutoFocus, Value::Flag(false));
+                // AF on during the move (requested): the lens keeps focusing on the way, so at the
+                // end the saved focus is only a short lens move away (with AF off the lens sat at
+                // the previous shot's focus and had the whole way to go, slowly). Unlock first
+                // if needed: a locked camera ignores AF on.
+                if focus.is_some() && (self.state.lock().unwrap().af != Some(true) || self.locked != Some(false)) {
+                    self.send_af_commands(true);
+                    self.apply_value(Field::AutoFocus, Value::Flag(true));
                     self.mark_dirty(Field::AutoFocus);
                 }
                 match target {
@@ -761,6 +787,7 @@ impl Worker {
                     last_change: Instant::now(),
                     num,
                     learn: target.is_none(),
+                    target,
                     from_zoom,
                     from_pt,
                 });
@@ -1105,8 +1132,19 @@ impl Worker {
                     }
                     let quiet = r.last_change.elapsed();
                     // Moved and then held still, or never moved at all (already there).
+                    // An app-made move is there the moment zoom and pan/tilt read the target
+                    // (no waiting for the readings to hold still: that was the pause before the
+                    // focus). A camera's own preset move: readings unchanged for a while.
+                    let at_target = r.target.is_some_and(|t| {
+                        r.last_zoom.is_some_and(|z| z.abs_diff(t.zoom) <= 16)
+                            && match t.pan_tilt {
+                                None => true,
+                                Some((p, tt)) => r.last_pt.is_some_and(|(lp, lt)| (lp as i32 - p as i32).abs() <= 2 && (lt as i32 - tt as i32).abs() <= 2),
+                            }
+                    });
                     let arrived = self.zoom_goal.is_none()
-                        && ((r.moved && r.stable >= 3 && quiet >= RECALL_SETTLE)
+                        && (at_target
+                            || (r.moved && r.stable >= 3 && quiet >= RECALL_SETTLE)
                             || (!r.moved && r.stable >= 3 && r.started.elapsed() >= RECALL_NO_MOVE));
                     if arrived {
                         // The camera's own preset move: remember where it ended, so the next
@@ -1136,7 +1174,10 @@ impl Worker {
                 (Some(zoom), pt) if pt.is_some() || self.has_no_pan_tilt() => Some(PresetPos { pan_tilt: pt, zoom }),
                 _ => None,
             };
-            self.state.lock().unwrap().events.push(CamEvent::PresetSaved { num: sv.num, focus: sv.focus, exposure, pos });
+            // The focus is always saved, also with auto focus on (requested): the reading asked
+            // after the save, or, if that didn't come in time (camera busy), the last one.
+            let focus = sv.focus.or(self.state.lock().unwrap().focus);
+            self.state.lock().unwrap().events.push(CamEvent::PresetSaved { num: sv.num, focus, exposure, pos });
         }
     }
 
@@ -1149,12 +1190,16 @@ impl Worker {
             // preset's zoom stops, and unlocking also makes it re-focus. So the saved focus only
             // holds when locked: AF off, lock, then the saved focus, and it stays locked (the
             // next "Zoom turns AF on" zoom unlocks first).
+            // AF off and the saved focus straight away (the lens is already close, AF was on
+            // during the move), then the lock (slow on the PT20X: ~0.5 s) and the focus once more
+            // so it holds whatever the camera did meanwhile.
             self.af_request = None;
             self.write(&visca::auto_focus(false));
+            self.write(&visca::focus_direct(f));
             if self.locked != Some(true) {
                 self.set_focus_lock(true);
+                self.write(&visca::focus_direct(f));
             }
-            self.write(&visca::focus_direct(f));
             self.apply_value(Field::AutoFocus, Value::Flag(false));
             self.apply_value(Field::Focus, Value::Num(f));
             self.mark_dirty(Field::AutoFocus);
@@ -1386,6 +1431,8 @@ mod tests {
         focus_moving: i8,
         /// Zoom-only camera: never answers the pan/tilt question.
         zoom_only: bool,
+        /// Stops answering the focus question (a busy camera).
+        silent_focus: bool,
         /// Rejects a command that arrives together with another one (PT20X-ZCAM, measured).
         strict: bool,
         /// PT20X-ZCAM timing (measured): lock/unlock accepted after 500 ms, other commands
@@ -1458,6 +1505,7 @@ mod tests {
                         let flag = |b: bool| if b { 2 } else { 3 };
                         match (p[2], p[3]) {
                             (0x06, 0x12) if f.zoom_only => {}
+                            (0x04, 0x48) if f.silent_focus => {}
                             (0x06, 0x12) => {
                                 out.extend([0x90, 0x50]);
                                 out.extend(nib(f.pan as u16));
@@ -1949,6 +1997,47 @@ mod tests {
         let s = cam.state.lock().unwrap().clone();
         println!("restored pan {:?} tilt {:?} zoom {:?} focus {:?}", s.pan, s.tilt, s.zoom, s.focus);
     }
+    /// Against a real camera (PTZ_LIVE=ip): AF on, save spare preset 60, and see which focus
+    /// the save reports; preset 60 is deleted and AF/focus put back afterwards.
+    #[test]
+    #[ignore]
+    fn live_save_with_af_on() {
+        let Some(ip) = std::env::var_os("PTZ_LIVE") else { return };
+        let cam = Camera::spawn(ip.to_str().unwrap(), true);
+        cam.send(Cmd::SetLockWhenAfOff(false));
+        assert!(wait(|| {
+            let s = cam.state.lock().unwrap();
+            s.af.is_some() && s.focus.is_some() && s.zoom.is_some()
+        }));
+        thread::sleep(Duration::from_millis(1500));
+        let s0 = cam.state.lock().unwrap().clone();
+        println!("start af {:?} focus {:?}", s0.af, s0.focus);
+        cam.send(Cmd::SetAutoFocus(true));
+        thread::sleep(Duration::from_millis(3000));
+        let before = cam.state.lock().unwrap().focus;
+        let t = Instant::now();
+        cam.send(Cmd::SavePreset { num: 60, with_exposure: false, speed: 12 });
+        let mut saved = None;
+        while t.elapsed() < Duration::from_secs(6) && saved.is_none() {
+            saved = cam.state.lock().unwrap().events.iter().find_map(|e| match e {
+                CamEvent::PresetSaved { num: 60, focus, .. } => Some(*focus),
+                _ => None,
+            });
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("AF on: focus shown {before:?}, saved {saved:?} after {} ms", t.elapsed().as_millis());
+        cam.send(Cmd::Send(vec![0x81, 0x01, 0x04, 0x3F, 0x00, 60, 0xFF]));
+        thread::sleep(Duration::from_millis(800));
+        cam.send(Cmd::SetAutoFocus(s0.af == Some(true)));
+        thread::sleep(Duration::from_millis(1500));
+        if s0.af != Some(true) {
+            cam.send(Cmd::Send(visca::focus_direct(s0.focus.unwrap())));
+            thread::sleep(Duration::from_millis(1500));
+        }
+        let s = cam.state.lock().unwrap().clone();
+        println!("restored af {:?} focus {:?}", s.af, s.focus);
+        assert!(matches!(saved, Some(Some(_))), "no focus saved");
+    }
     /// Raw probe against a real camera (PTZ_LIVE=ip, PTZ_PROBE=a|b|c): AF off, then a 2.5 s
     /// zoom in while the zoom is read every ~120 ms, to see whether something stops it.
     /// a = AF on right before the zoom (unlocked), b = unlock + AF on right before the zoom,
@@ -2186,6 +2275,11 @@ mod tests {
         let f = fake.lock().unwrap();
         assert!(!f.got.contains(&visca::preset_recall(5)), "the camera's own recall was used");
         assert!(f.got.contains(&visca::pan_tilt_absolute(6, 6, 300, 50)), "pan/tilt not sent at the preset speed");
+        // AF on before the move (requested), AF off and the saved focus after it.
+        let af_on = f.got.iter().position(|p| *p == visca::auto_focus(true)).expect("AF not switched on before the move");
+        let pt_at = f.got.iter().position(|p| *p == visca::pan_tilt_absolute(6, 6, 300, 50)).unwrap();
+        assert!(af_on < pt_at, "AF on came after the move started");
+        assert!(!f.af, "AF should be off after the move");
         assert!(f.got.contains(&visca::zoom_drive(1, 2)), "zoom not driven at the matching speed (6 -> 2)");
         let stop_at = f.got.iter().position(|p| *p == visca::zoom_drive(0, 0)).expect("zoom never stopped");
         let direct_at = f.got.iter().position(|p| *p == visca::zoom_direct(0x2400)).expect("no exact zoom at the end");
@@ -2211,6 +2305,24 @@ mod tests {
         let speed_at = f.got.iter().rposition(|p| *p == visca::preset_speed(20)).expect("speed not sent before saving");
         let set_at = f.got.iter().rposition(|p| *p == visca::preset_set(3)).unwrap();
         assert!(speed_at < set_at);
+    }
+
+    /// "Even if AF is on when I save a preset, make sure the current focus is saved": with AF on
+    /// the focus reading is saved; and if the camera doesn't answer the focus question in time,
+    /// the last focus reading is saved instead of none.
+    #[test]
+    fn preset_save_always_keeps_a_focus() {
+        let (addr, fake) = fake_camera();
+        let cam = Camera::spawn(&addr, true);
+        cam.send(Cmd::SetLockWhenAfOff(false));
+        assert!(wait(|| cam.state.lock().unwrap().focus == Some(0x0262) && cam.state.lock().unwrap().af == Some(true)));
+        cam.send(Cmd::SavePreset { num: 5, with_exposure: false, speed: 12 });
+        assert!(wait(|| cam.state.lock().unwrap().events.iter().any(|e| matches!(e, CamEvent::PresetSaved { num: 5, focus: Some(0x0262), .. }))));
+        // The camera stops answering the focus question: the save still keeps the last focus.
+        fake.lock().unwrap().silent_focus = true;
+        cam.state.lock().unwrap().events.clear();
+        cam.send(Cmd::SavePreset { num: 6, with_exposure: false, speed: 12 });
+        assert!(wait(|| cam.state.lock().unwrap().events.iter().any(|e| matches!(e, CamEvent::PresetSaved { num: 6, focus: Some(0x0262), .. }))));
     }
 
     #[test]

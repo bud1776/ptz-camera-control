@@ -32,6 +32,8 @@ const BAD: Color32 = Color32::from_rgb(0xe0, 0x4a, 0x4a);
 /// A camera that's live in OBS (moving it is blocked).
 const LIVE_RED: Color32 = Color32::from_rgb(0xa8, 0x1e, 0x1e);
 const LIVE_RED_BRIGHT: Color32 = Color32::from_rgb(0xff, 0x55, 0x55);
+/// The darker half of an unlocked live camera's flashing.
+const LIVE_RED_DIM: Color32 = Color32::from_rgb(0x5a, 0x12, 0x12);
 
 const LEFT_WIDTH: f32 = 400.0;
 /// Width of the label column in the Exposure box.
@@ -67,7 +69,16 @@ enum Icon {
     Magnifier(bool),
     Sign(bool),
     Monitor,
+    /// Click-to-frame: corner brackets with a box inside.
+    Frame,
     Label(&'static str),
+}
+
+/// Work the click-to-frame window is doing in the background.
+enum FrameJob {
+    /// Taking the wide picture: the camera's pose when "Set" was clicked.
+    Capture { slot: usize, pan_tilt: Option<(i16, i16)>, zoom: u16, rx: std::sync::mpsc::Receiver<Result<image::DynamicImage, String>> },
+    Calibrate(crate::framing::Calibration),
 }
 
 pub struct PtzApp {
@@ -87,6 +98,20 @@ pub struct PtzApp {
     camera_edit: Vec<CameraCfg>,
     show_app_settings: bool,
     show_about: bool,
+    show_help: bool,
+    /// Click-to-frame window (its own OS window) and its state.
+    show_frame: bool,
+    frame_tex: Option<(usize, u64, TextureHandle)>,
+    frame_version: u64,
+    frame_drag: Option<(f32, f32)>,
+    frame_job: Option<FrameJob>,
+    frame_status: String,
+    popup_test_frames: u32,
+    /// When the app started (check runs wait a moment of real time before the screenshot).
+    started: std::time::Instant,
+    popup_test_log: String,
+    /// Check runs only: the click-to-frame picture to show instead of the saved one.
+    frame_image_override: Option<PathBuf>,
     message: Option<String>,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -119,6 +144,10 @@ pub struct PtzApp {
     /// The camera last picked because it was in OBS's Preview (selection only follows changes,
     /// so choosing another camera by hand isn't undone while Preview stays the same).
     last_preview_pick: Option<usize>,
+    /// A live camera unlocked by double-clicking its name: it may be moved while live in OBS.
+    /// Ends when any camera name is clicked, the selection changes on its own (OBS Preview,
+    /// shortcut), or the camera stops being live.
+    live_unlocked: Option<usize>,
     /// A movement was refused because the camera is live in OBS: (camera slot, when).
     blocked_at: std::cell::Cell<Option<(usize, std::time::Instant)>>,
 }
@@ -143,6 +172,17 @@ impl PtzApp {
             camera_edit: Vec::new(),
             show_app_settings: false,
             show_about: false,
+            show_help: false,
+            show_frame: false,
+            frame_tex: None,
+            frame_version: 0,
+            frame_drag: None,
+            frame_job: None,
+            frame_status: String::new(),
+            popup_test_frames: 0,
+            started: std::time::Instant::now(),
+            popup_test_log: String::new(),
+            frame_image_override: None,
             message: None,
             screenshot,
             frames: 0,
@@ -161,6 +201,7 @@ impl PtzApp {
             obs: if check_run { None } else { Some(crate::obs::Obs::start(&cc.egui_ctx)) },
             show_obs: false,
             last_preview_pick: None,
+            live_unlocked: None,
             blocked_at: std::cell::Cell::new(None),
         };
         app.configure_obs();
@@ -193,6 +234,18 @@ impl PtzApp {
                 app.show_macros = true;
                 app.cfg.macros = crate::config::default_macros();
             }
+            if let Some(pic) = std::env::var_os("PTZ_SAMPLE_FRAME") {
+                // Click-to-frame window with a given picture, as if Set (not calibrated).
+                app.show_frame = true;
+                app.frame_image_override = Some(PathBuf::from(pic));
+                app.cfg.frames[0] = Some(crate::config::FrameRef { pan_tilt: Some((-120, 35)), zoom: 0, ..Default::default() });
+            }
+            if std::env::var_os("PTZ_SAMPLE_SETTINGS").is_some() {
+                app.show_app_settings = true;
+            }
+            if std::env::var_os("PTZ_SAMPLE_HELP").is_some() {
+                app.show_help = true;
+            }
             if std::env::var_os("PTZ_SAMPLE_OBS").is_some() {
                 // Main Cam live in OBS, Side Cam linked to a scene that isn't.
                 app.cfg.obs_enabled = true;
@@ -211,6 +264,12 @@ impl PtzApp {
                 }));
                 app.cfg.obs_follow_preview = true;
                 app.show_obs = true;
+                if std::env::var_os("PTZ_SAMPLE_UNLOCK").is_some() {
+                    // Main Cam live but unlocked by a double-click; Preview not followed.
+                    app.cfg.obs_follow_preview = false;
+                    app.show_obs = false;
+                    app.live_unlocked = Some(0);
+                }
             }            if std::env::var_os("PTZ_SAMPLE_SET").is_some() {
                 app.set_mode = true;
                 app.editing = Some((1, "Half Chapel".into(), false));
@@ -260,7 +319,7 @@ impl PtzApp {
     fn send_to(&self, slot: usize, c: Cmd) {
         // OBS link: a camera that's live in OBS's Program isn't moved. Stops always go through,
         // so a move already under way (started before it went live) still ends when let go.
-        if moves_camera(&c) && self.live_in_obs(slot).is_some() {
+        if moves_camera(&c) && self.live_in_obs(slot).is_some() && self.live_unlocked != Some(slot) {
             self.blocked_at.set(Some((slot, std::time::Instant::now())));
             return;
         }
@@ -331,6 +390,8 @@ impl PtzApp {
         if i == self.cfg.active {
             return;
         }
+        // Switching cameras (by hand, shortcut or OBS Preview) locks an unlocked live camera.
+        self.live_unlocked = None;
         if let Some(c) = &self.cams[self.cfg.active] {
             c.send(Cmd::SetActive(false));
         }
@@ -538,7 +599,7 @@ impl PtzApp {
             return;
         }
         match action {
-            "home" if down => self.send(Cmd::Send(visca::home())),
+            "home" if down => self.go_home(st),
             "af" if down => self.send(Cmd::SetAutoFocus(st.af != Some(true))),
             "zoomin" | "zoomout" => {
                 let d: i8 = if action == "zoomin" { 1 } else { -1 };
@@ -569,6 +630,313 @@ impl PtzApp {
             }
             _ => {}
         }
+    }
+
+    /// Home: auto focus on first (requested), then the move, so the lens focuses on the way.
+    fn go_home(&mut self, st: &CamState) {
+        if st.af != Some(true) {
+            self.send(Cmd::SetAutoFocus(true));
+        }
+        self.send(Cmd::Send(visca::home()));
+    }
+
+    /// Point a camera at a box drawn on its click-to-frame picture (corners as fractions).
+    fn frame_to(&mut self, slot: usize, a: (f32, f32), b: (f32, f32)) {
+        if let (Some(_), Ok(log)) = (&self.screenshot, std::env::var("PTZ_TEST_FRAME_LOG")) {
+            // Check runs only: the box the app used.
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                let _ = writeln!(f, "box {:.4} {:.4} {:.4} {:.4}", a.0, a.1, b.0, b.1);
+            }
+        }
+        let Some(r) = self.cfg.frames.get(slot).cloned().flatten() else { return };
+        let m = crate::framing::Model::of(&r, self.cfg.reverse_pan_steps, self.cfg.reverse_tilt_steps);
+        let (pan_tilt, zoom) = crate::framing::target_for_box(&r, &m, a, b);
+        if self.live_in_obs(slot).is_some() && self.live_unlocked != Some(slot) {
+            self.frame_status = "Live in OBS – not moved (double-click its name to allow).".into();
+        }
+        self.send_to(slot, Cmd::FrameTo { pan_tilt, zoom, speed: self.cfg.preset_speed, af: true });
+    }
+
+    /// Background work of the click-to-frame window: taking the picture, calibrating.
+    fn tick_frame_job(&mut self, states: &[Option<CamState>]) {
+        let Some(job) = self.frame_job.take() else { return };
+        match job {
+            FrameJob::Capture { slot, pan_tilt, zoom, rx } => match rx.try_recv() {
+                Ok(Ok(img)) => {
+                    let path = Config::frame_path(slot);
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    match img.to_rgb8().save_with_format(&path, image::ImageFormat::Jpeg) {
+                        Ok(()) => {
+                            // A new picture means a new reference: earlier calibration no longer fits.
+                            self.cfg.frames[slot] = Some(crate::config::FrameRef { pan_tilt, zoom, ..Default::default() });
+                            self.frame_version += 1;
+                            self.save_cfg();
+                            self.frame_status = "Picture set. Drag a box on it to frame the camera; Calibrate makes it more accurate.".into();
+                        }
+                        Err(e) => self.frame_status = format!("Couldn't save the picture: {e}"),
+                    }
+                }
+                Ok(Err(e)) => self.frame_status = format!("Couldn't get the camera's picture ({e})."),
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.frame_job = Some(FrameJob::Capture { slot, pan_tilt, zoom, rx }),
+                Err(_) => self.frame_status = "Couldn't get the camera's picture.".into(),
+            },
+            FrameJob::Calibrate(mut cal) => {
+                let slot = cal.slot;
+                let (Some(st), Some(Some(cam))) = (states.get(slot).cloned().flatten(), self.cams.get(slot)) else {
+                    self.frame_status = "Calibration stopped: the camera isn't connected.".into();
+                    return;
+                };
+                let address = cam.address.clone();
+                match cal.tick(&st, &address) {
+                    crate::framing::CalAction::Nothing => {
+                        self.frame_status = cal.status.clone();
+                        self.frame_job = Some(FrameJob::Calibrate(cal));
+                    }
+                    crate::framing::CalAction::Move(c) => {
+                        self.send_to(slot, c);
+                        self.frame_status = cal.status.clone();
+                        self.frame_job = Some(FrameJob::Calibrate(cal));
+                    }
+                    crate::framing::CalAction::Done(r, msg) => {
+                        self.cfg.frames[slot] = Some(r);
+                        self.save_cfg();
+                        self.frame_status = msg;
+                    }
+                    crate::framing::CalAction::Failed(msg) => {
+                        // Back to where the picture was taken.
+                        if let Some(r) = self.cfg.frames[slot].clone() {
+                            self.send_to(slot, Cmd::FrameTo { pan_tilt: r.pan_tilt, zoom: Some(r.zoom), speed: 24, af: false });
+                        }
+                        self.frame_status = msg;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The click-to-frame window (its own window): the selected camera's wide picture, Set /
+    /// Calibrate / Reset, and dragging a box to point the camera.
+    fn ui_framing_window(&mut self, ctx: &egui::Context, states: &[Option<CamState>]) {
+        if !self.show_frame {
+            return;
+        }
+        let slot = self.cfg.active;
+        let name = self.cfg.cameras[slot].name.clone();
+        let builder = egui::ViewportBuilder::default().with_title(format!("Click-to-frame – {name}")).with_inner_size([1000.0, 660.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("click-to-frame"), builder, |ctx, _class| {
+            let st = states.get(slot).cloned().flatten();
+            let reference = self.cfg.frames.get(slot).cloned().flatten();
+            let busy = self.frame_job.is_some();
+            // Same handling as the main window: when the window moves to a monitor with other
+            // scaling it takes the size Windows suggests (winpos::track_popup, also the minimum
+            // size, 480 x 340 at 100 %), and the contents are drawn at that monitor's scaling
+            // (and the main window's size preference) here, not by the window library.
+            let mon = crate::winpos::track_popup("Click-to-frame", 480, 340).unwrap_or_else(|| ctx.pixels_per_point());
+            let scale = (mon * self.cfg.ui_scale.clamp(winpos::MIN_SCALE, 4.0) / ctx.pixels_per_point()).clamp(0.25, 8.0);
+            let full = Rect::from_min_size(egui::Pos2::ZERO, ctx.screen_rect().size() / scale);
+            let area = egui::Area::new(egui::Id::new("click-to-frame-area")).fixed_pos(egui::Pos2::ZERO).order(egui::Order::Background).show(ctx, |ui| {
+                // Drawing is limited to the whole (scaled) window, not the unscaled screen size.
+                ui.set_clip_rect(full);
+                ui.set_min_size(full.size());
+                ui.set_max_size(full.size());
+                ui.painter().rect_filled(full, 0.0, ui.visuals().panel_fill);
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            inner.vertical(|ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&name).strong().size(15.0));
+                    ui.separator();
+                    let connected = st.as_ref().is_some_and(|s| s.connected && s.zoom.is_some());
+                    let set = ui
+                        .add_enabled(connected && !busy, egui::Button::new(if reference.is_some() { "Set again (take picture)" } else { "Set (take picture)" }))
+                        .on_hover_text("Zoom the camera all the way out and centre it first.\nThe app takes a still picture and remembers where the camera is.");
+                    if set.clicked() {
+                        if let (Some(s), Some(Some(cam))) = (&st, self.cams.get(slot)) {
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            let addr = cam.address.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(crate::preview::snapshot(&addr));
+                            });
+                            self.frame_job = Some(FrameJob::Capture { slot, pan_tilt: s.pan.zip(s.tilt), zoom: s.zoom.unwrap_or(0), rx });
+                            self.frame_status = "Taking the picture…".into();
+                        }
+                    }
+                    let cal = ui
+                        .add_enabled(reference.is_some() && connected && !busy, egui::Button::new("Calibrate"))
+                        .on_hover_text("The camera pans, tilts and zooms a little while the app compares pictures, so boxes land\nmore accurately. About half a minute; it goes back to the picture's view afterwards.");
+                    if cal.clicked() {
+                        if let Some(r) = &reference {
+                            if self.live_in_obs(slot).is_some() && self.live_unlocked != Some(slot) {
+                                self.frame_status = "This camera is live in OBS: calibrating would move it. Double-click its name to allow.".into();
+                            } else {
+                                let m = crate::framing::Model::of(r, self.cfg.reverse_pan_steps, self.cfg.reverse_tilt_steps);
+                                self.frame_job = Some(FrameJob::Calibrate(crate::framing::Calibration::start(slot, r, &m)));
+                            }
+                        }
+                    }
+                    if busy && ui.button("Stop").clicked() {
+                        self.frame_job = None;
+                        self.frame_status = "Stopped.".into();
+                    }
+                    if ui.add_enabled(reference.is_some() && !busy, egui::Button::new("Reset")).on_hover_text("Forget this camera's picture and calibration.").clicked() {
+                        self.cfg.frames[slot] = None;
+                        let _ = std::fs::remove_file(Config::frame_path(slot));
+                        self.frame_version += 1;
+                        self.save_cfg();
+                        self.frame_status = "Reset.".into();
+                    }
+                    ui.separator();
+                    let cal_text = match &reference {
+                        Some(r) if r.calibrated => RichText::new("calibrated").color(GOOD),
+                        Some(_) => RichText::new("not calibrated (estimates)").color(Color32::from_rgb(0xff, 0xd2, 0x7f)),
+                        None => RichText::new("no picture yet").color(DIM),
+                    };
+                    ui.label(cal_text);
+                    if let Some(Some(r)) = self.cfg.frames.get_mut(slot) {
+                        ui.separator();
+                        let mut full = r.full_zoom.unwrap_or(crate::framing::DEFAULT_FULL_ZOOM);
+                        ui.label("Lens:");
+                        let changed = ui
+                            .add(egui::DragValue::new(&mut full).range(2.0..=60.0).speed(0.2).suffix("x"))
+                            .on_hover_text("The camera's optical zoom at full zoom: 30x for a PT30X, 20x for a PT20X, 12x for a PT12X.\nUsed for zoom levels beyond what calibration measured.")
+                            .changed();
+                        if changed {
+                            r.full_zoom = Some(full);
+                            self.save_cfg();
+                        }
+                    }
+                });
+                let hint = if reference.is_none() {
+                    "Zoom this camera all the way out and centre it, then click Set."
+                } else {
+                    "Drag a box to frame it (auto focus on). Click to centre on a spot. White box = where the camera points now."
+                };
+                ui.label(RichText::new(if self.frame_status.is_empty() { hint } else { self.frame_status.as_str() }).color(DIM));
+                ui.add_space(4.0);
+            });
+            inner.separator();
+            inner.scope(|ui| {
+                let Some(r) = reference.clone() else {
+                    ui.centered_and_justified(|ui| ui.label(RichText::new("No picture for this camera yet.").color(DIM)));
+                    return;
+                };
+                // The picture (loaded once per camera and version).
+                let need = !matches!(&self.frame_tex, Some((s, v, _)) if *s == slot && *v == self.frame_version);
+                if need {
+                    let file = self.frame_image_override.clone().unwrap_or_else(|| Config::frame_path(slot));
+                    self.frame_tex = image::open(file).ok().map(|img| {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        (slot, self.frame_version, ctx.load_texture("click-to-frame", ci, egui::TextureOptions::LINEAR))
+                    });
+                }
+                let Some((_, _, tex)) = &self.frame_tex else {
+                    ui.label("The picture file is missing: click Set again.");
+                    return;
+                };
+                let tex = tex.clone();
+                let avail = ui.available_size();
+                let aspect = tex.aspect_ratio();
+                let size = if avail.x / avail.y > aspect { Vec2::new(avail.y * aspect, avail.y) } else { Vec2::new(avail.x, avail.x / aspect) };
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                let p = ui.painter_at(rect);
+                p.image(tex.id(), rect, Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
+                let to_frac = |pos: egui::Pos2| (((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0));
+                let to_px = |f: (f32, f32)| egui::Pos2::new(rect.left() + f.0 * rect.width(), rect.top() + f.1 * rect.height());
+                let m = crate::framing::Model::of(&r, self.cfg.reverse_pan_steps, self.cfg.reverse_tilt_steps);
+                // Where the camera points now.
+                if let Some(s) = &st {
+                    if let Some((a, b)) = crate::framing::current_box(&r, &m, s) {
+                        p.rect_stroke(Rect::from_two_pos(to_px(a), to_px(b)), 0.0, Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Middle);
+                    }
+                }
+                // Drawing a box: from exactly where the button went down to where it is now (or
+                // where it was let go), taken from the mouse events themselves. (Before, the box
+                // started where the mouse was once the UI library had decided it was a drag, a
+                // few pixels and frames later: "the box starts further into the movement".)
+                // Pointer positions are window points; the contents are drawn scaled by `scale`.
+                let _ = resp;
+                let to_layer = |q: egui::Pos2| egui::Pos2::new(q.x / scale, q.y / scale);
+                let (press, release, latest, down) = ui.ctx().input(|i| {
+                    let (mut press, mut release) = (None, None);
+                    for e in &i.raw.events {
+                        if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e {
+                            if *pressed {
+                                press = Some(*pos);
+                            } else {
+                                release = Some(*pos);
+                            }
+                        }
+                    }
+                    (press, release, i.pointer.latest_pos(), i.pointer.primary_down())
+                });
+                if let Some(p0) = press.map(to_layer) {
+                    if rect.contains(p0) {
+                        self.frame_drag = Some(to_frac(p0));
+                    }
+                }
+                if let Some(a) = self.frame_drag {
+                    let end = release.or(if down { None } else { latest });
+                    if let Some(r0) = end.map(to_layer) {
+                        // Let go: a box, or (barely moved) a click that re-centres.
+                        self.frame_drag = None;
+                        let b = to_frac(r0);
+                        let moved = ((a.0 - b.0) * rect.width()).abs().max(((a.1 - b.1) * rect.height()).abs());
+                        if moved < 4.0 {
+                            self.frame_to(slot, a, a);
+                        } else {
+                            self.frame_to(slot, a, b);
+                        }
+                    } else if let Some(c) = latest.map(to_layer) {
+                        let c = to_px(to_frac(c));
+                        p.rect_stroke(Rect::from_two_pos(to_px(a), c), 0.0, Stroke::new(2.0_f32, Color32::from_rgb(0xff, 0xd2, 0x3f)), egui::StrokeKind::Middle);
+                        // Keep drawing while the button is held (about 120 times a second).
+                        ui.ctx().request_repaint_after(Duration::from_millis(8));
+                    }
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(150));
+            });
+            });
+            ctx.set_transform_layer(area.response.layer_id, egui::emath::TSTransform::from_scaling(scale));
+            if self.screenshot.is_some() {
+                // Check runs only: PTZ_TEST_POPUP_DPI=<file> simulates a move to a 200 % monitor
+                // and writes the pop-up's size and content scale before and after;
+                // PTZ_SAMPLE_FRAME_SHOT=<png> saves a picture of the pop-up.
+                self.popup_test_frames += 1;
+                let n = self.popup_test_frames;
+                ctx.request_repaint();
+                if let Ok(out) = std::env::var("PTZ_TEST_POPUP_DPI") {
+                    if n == 40 {
+                        self.popup_test_log = format!("before {:?} scale {scale:.2}\n", crate::winpos::popup_rect());
+                        // To 100 % from this monitor's scaling (the person's is 200 %: half the size).
+                        crate::winpos::test_popup_dpi_change(96, 96.0 / (mon * 96.0));
+                    }
+                    if n == 80 {
+                        self.popup_test_log += &format!("after {:?} scale {scale:.2}\n", crate::winpos::popup_rect());
+                        let _ = std::fs::write(out, &self.popup_test_log);
+                    }
+                }
+                if n == 110 && std::env::var_os("PTZ_SAMPLE_FRAME_SHOT").is_some() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                }
+                let shot = ctx.input(|i| i.raw.events.iter().chain(i.events.iter()).find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                }));
+                if let (Some(img), Ok(path)) = (shot, std::env::var("PTZ_SAMPLE_FRAME_SHOT")) {
+                    let [w, h] = img.size;
+                    let rgba: Vec<u8> = img.pixels.iter().flat_map(|px| px.to_srgba_unmultiplied()).collect();
+                    let _ = image::save_buffer(&path, &rgba, w as u32, h as u32, image::ExtendedColorType::Rgba8);
+                }
+            }
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.show_frame = false;
+            }
+        });
     }
 
     /// Settings > OBS Link…: connection, and which OBS source or scene each camera is.
@@ -842,6 +1210,18 @@ impl PtzApp {
                     }
                     self.save_cfg();
                 }
+                let has_cam = self.cams[self.cfg.active].is_some();
+                let r = pad_button(
+                    ui,
+                    Vec2::new(40.0, 30.0),
+                    Icon::Frame,
+                    "Click-to-frame: a wide picture of this camera's view where dragging a box points the camera there (opens its own window)",
+                    has_cam || self.show_frame,
+                    self.show_frame,
+                );
+                if r.clicked() {
+                    self.show_frame = !self.show_frame;
+                }
             });
         });
     }
@@ -858,9 +1238,15 @@ impl PtzApp {
                         let selected = i == self.cfg.active && configured;
                         let connected = states[i].as_ref().map_or(false, |s| s.connected);
                         let live = if configured { self.live_in_obs(i).map(str::to_string) } else { None };
+                        let unlocked = live.is_some() && self.live_unlocked == Some(i);
                         let (rect, resp) =
                             ui.allocate_exact_size(Vec2::new(w, 30.0), if configured { Sense::click() } else { Sense::hover() });
-                        let fill = if live.is_some() {
+                        let fill = if unlocked {
+                            // Live but unlocked by a double-click: flashes so it's never forgotten.
+                            let t = ui.input(|inp| inp.time);
+                            ui.ctx().request_repaint_after(Duration::from_millis(50));
+                            if (t * 2.0).fract() < 0.5 { LIVE_RED_BRIGHT } else { LIVE_RED_DIM }
+                        } else if live.is_some() {
                             // Live in OBS: moving it is blocked.
                             LIVE_RED
                         } else if selected {
@@ -880,7 +1266,8 @@ impl PtzApp {
                         let name = &self.cfg.cameras[i].name;
                         let label = if name.trim().is_empty() { format!("Camera{}", i + 1) } else { name.clone() };
                         p.text(
-                            rect.center() + Vec2::new(if configured { 4.0 } else { 0.0 }, 0.0),
+                            // (a little lower when the LIVE / UNLOCKED tag is shown above it)
+                            rect.center() + Vec2::new(if configured { 4.0 } else { 0.0 }, if live.is_some() { 3.0 } else { 0.0 }),
                             Align2::CENTER_CENTER,
                             elide(&label, w - 18.0),
                             FontId::proportional(12.5),
@@ -890,17 +1277,26 @@ impl PtzApp {
                             p.circle_filled(rect.left_center() + Vec2::new(8.0, 0.0), 3.5, if connected { GOOD } else { BAD });
                         }
                         if live.is_some() {
-                            p.text(rect.right_top() + Vec2::new(-4.0, 2.0), Align2::RIGHT_TOP, "LIVE", FontId::proportional(8.5), Color32::WHITE);
+                            p.text(rect.right_top() + Vec2::new(-4.0, 2.0), Align2::RIGHT_TOP, if unlocked { "UNLOCKED" } else { "LIVE" }, FontId::proportional(8.5), Color32::WHITE);
                         }
-                        let resp = resp.on_hover_text(if let Some(src) = &live {
-                            format!("LIVE in OBS (\"{src}\" is in Program) – moving this camera is blocked.\n{} ({})", self.cfg.cameras[i].ip, if connected { "connected" } else { "not connected" })
+                        let resp = resp.on_hover_text(if let (Some(src), true) = (&live, unlocked) {
+                            format!("LIVE in OBS (\"{src}\" is in Program) – UNLOCKED: it can be moved.\nClick any camera name to lock it again.\n{} ({})", self.cfg.cameras[i].ip, if connected { "connected" } else { "not connected" })
+                        } else if let Some(src) = &live {
+                            format!("LIVE in OBS (\"{src}\" is in Program) – moving this camera is blocked.\nDouble-click to allow moving it anyway (until any camera name is clicked).\n{} ({})", self.cfg.cameras[i].ip, if connected { "connected" } else { "not connected" })
                         } else if configured {
                             format!("{} ({})", self.cfg.cameras[i].ip, if connected { "connected" } else { "not connected" })
                         } else {
                             "Not set up – use Settings > Camera Setup".to_string()
                         });
                         if resp.clicked() && configured {
+                            // Any click on a camera name (also the selected one) locks again...
+                            self.live_unlocked = None;
                             self.select_camera(i);
+                        }
+                        // ...and a double-click on a live camera unlocks it. (The second click of
+                        // a double-click also counts as a click, so this comes after.)
+                        if resp.double_clicked() && configured && live.is_some() {
+                            self.live_unlocked = Some(i);
                         }
                     }
                 });
@@ -928,14 +1324,14 @@ impl PtzApp {
                     for (dx, dy, id, tip) in row {
                         if dx == 0 && dy == 0 {
                             if pad_button(ui, Vec2::splat(b), Icon::Home, tip, has_cam, false).clicked() {
-                                self.send(Cmd::Send(visca::home()));
+                                self.go_home(st);
                             }
                             continue;
                         }
                         let held = self.holds.get(id).copied().unwrap_or(false);
                         let r = move_button(ui, id, held, Vec2::splat(b), Icon::Arrow(dx as f32, -(dy as f32)), tip, has_cam);
                         let (pressed, released) = self.hold(id, &r);
-                        // Right mouse button: move at speed 1 while held, whatever is chosen.
+                        // Right mouse button: move at the right-click speed (App Settings) while held.
                         // Shift + click: one Step, whatever speed is chosen.
                         let (shift, right) = ui.input(|i| {
                             (
@@ -955,7 +1351,8 @@ impl PtzApp {
                                 });
                             } else {
                                 let (ps, ts) = if right {
-                                    (1, 1)
+                                    let r = self.cfg.right_click_pan_tilt_speed.clamp(1, visca::PAN_SPEED_MAX);
+                                    (r, r.min(visca::TILT_SPEED_MAX))
                                 } else {
                                     let ps = self.cfg.pan_speed.max(1);
                                     let ts = if self.cfg.pan_tilt_lock { ps.min(visca::TILT_SPEED_MAX) } else { self.cfg.tilt_speed.max(1) };
@@ -1003,7 +1400,7 @@ impl PtzApp {
                 }
             });
             let [zin, zout, fin, fout] = rs;
-            // Same mouse rules as the arrows: right button = speed 1 while held, Shift + click =
+            // Same mouse rules as the arrows: right button = right-click speed while held, Shift + click =
             // one Step; the mouse wheel over a pair of buttons steps (one notch = one Step).
             let (shift, right) = ui.input(|i| {
                 (
@@ -1035,7 +1432,7 @@ impl PtzApp {
                     if !right && (shift || self.cfg.zoom_speed == 0) {
                         self.send(Cmd::StepZoom(dir as i32 * self.cfg.step_zoom));
                     } else {
-                        let speed = if right { 1 } else { self.cfg.zoom_speed };
+                        let speed = if right { self.cfg.right_click_zoom_speed.clamp(1, visca::ZOOM_SPEED_MAX) } else { self.cfg.zoom_speed };
                         self.send(Cmd::ZoomDrive { dir, speed });
                         self.driving.insert(id, self.cfg.active);
                     }
@@ -1059,7 +1456,7 @@ impl PtzApp {
                     if !right && (shift || self.cfg.focus_speed == 0) {
                         self.send(Cmd::StepFocus(dir as i32 * rev * self.cfg.step_focus));
                     } else {
-                        let speed = if right { 1 } else { self.cfg.focus_speed };
+                        let speed = if right { self.cfg.right_click_focus_speed.clamp(1, visca::FOCUS_SPEED_MAX) } else { self.cfg.focus_speed };
                         self.send(Cmd::FocusDrive { dir, speed });
                         self.driving.insert(id, self.cfg.active);
                     }
@@ -1713,6 +2110,20 @@ impl PtzApp {
                     .on_hover_text("When on, pressing Zoom In or Zoom Out switches auto focus on first.\nWhen off, focus stays where it is while you zoom.")
                     .changed();
                 ui.separator();
+                ui.label(RichText::new("Right-click speed – used while the right mouse button holds an arrow, zoom or focus button").strong());
+                egui::Grid::new("right_click_speeds").num_columns(6).spacing([8.0, 6.0]).show(ui, |ui| {
+                    ui.label("Pan/Tilt");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut self.cfg.right_click_pan_tilt_speed).range(1..=visca::PAN_SPEED_MAX))
+                        .on_hover_text("1 (slowest) to 24. Tilt goes up to 20, its fastest.")
+                        .changed();
+                    ui.label("Zoom");
+                    changed |= ui.add(egui::DragValue::new(&mut self.cfg.right_click_zoom_speed).range(1..=visca::ZOOM_SPEED_MAX)).on_hover_text("1 (slowest) to 7.").changed();
+                    ui.label("Focus");
+                    changed |= ui.add(egui::DragValue::new(&mut self.cfg.right_click_focus_speed).range(1..=visca::FOCUS_SPEED_MAX)).on_hover_text("1 (slowest) to 7.").changed();
+                    ui.end_row();
+                });
+                ui.separator();
                 ui.label(RichText::new("Step speed – how far one click moves (1 = smallest possible)").strong());
                 egui::Grid::new("steps").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Pan");
@@ -1752,6 +2163,11 @@ impl PtzApp {
             }
         }
 
+        if self.show_help {
+            let mut open = true;
+            crate::help::show(ctx, &mut open);
+            self.show_help = open;
+        }
         if self.show_about {
             let mut open = true;
             egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
@@ -1770,7 +2186,12 @@ impl PtzApp {
         let Some(path) = self.screenshot.clone() else { return };
         self.frames += 1;
         ctx.request_repaint();
-        if self.frames >= 120 && !self.shot_requested {
+        // (Later when the click-to-frame window is being checked, so it gets its turn first.)
+        let at = if std::env::var_os("PTZ_SAMPLE_FRAME").is_some() { 200 } else { 120 };
+        // Also at least a moment of real time (frames come fast without vsync); longer when a
+        // check needs it (PTZ_TEST_HOLD_MS).
+        let hold = std::env::var("PTZ_TEST_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500u64);
+        if self.frames >= at && self.started.elapsed() >= Duration::from_millis(hold) && !self.shot_requested {
             self.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -1792,7 +2213,7 @@ impl PtzApp {
             let _ = image::save_buffer(&path, &rgba, w as u32, h as u32, image::ExtendedColorType::Rgba8);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.frames > 600 {
+        if self.frames > 600 && self.started.elapsed() > Duration::from_millis(hold + 20000) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -1827,7 +2248,7 @@ impl eframe::App for PtzApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.handle_screenshot(ctx);
         let test_dpi = self.screenshot.is_some() && std::env::var_os("PTZ_TEST_DPI").is_some();
-        if self.screenshot.is_none() || test_dpi {
+        if self.screenshot.is_none() || test_dpi || std::env::var_os("PTZ_TEST_POPUP_DPI").is_some() {
             // Take over monitor-scaling changes and resize limits from the window library.
             winpos::install(frame);
         }
@@ -1931,6 +2352,12 @@ impl eframe::App for PtzApp {
 
         // OBS Preview decides the selected camera (when that's switched on).
         self.follow_obs_preview();
+        // An unlocked live camera that's no longer live goes back to normal (locked next time).
+        if let Some(i) = self.live_unlocked {
+            if self.live_in_obs(i).is_none() {
+                self.live_unlocked = None;
+            }
+        }
         // Keyboard shortcuts (macros).
         self.handle_keys(ctx, &st);
 
@@ -1991,15 +2418,12 @@ impl eframe::App for PtzApp {
                         self.save_cfg();
                     }
                 });
-                ui.menu_button("Window", |ui| {
-                    if ui.checkbox(&mut self.cfg.show_preview, "Preview picture").changed() {
-                        if self.cfg.show_preview && !self.advanced {
-                            self.set_view(ctx, true);
-                        }
-                        self.save_cfg();
-                    }
-                });
+
                 ui.menu_button("Help", |ui| {
+                    if ui.button("Instructions & Tips…").clicked() {
+                        self.show_help = true;
+                        ui.close_menu();
+                    }
                     if ui.button("About").clicked() {
                         self.show_about = true;
                         ui.close_menu();
@@ -2024,8 +2448,13 @@ impl eframe::App for PtzApp {
                 if self.cfg.obs_enabled {
                     ui.separator();
                     let flash = matches!(self.blocked_at.get(), Some((slot, t)) if slot == active && t.elapsed() < Duration::from_millis(2500));
-                    if self.live_in_obs(active).is_some() {
-                        let text = if flash { "LIVE in OBS – not moved" } else { "LIVE in OBS – moving blocked" };
+                    if self.live_in_obs(active).is_some() && self.live_unlocked == Some(active) {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 5.0, Color32::from_rgb(0xff, 0xa0, 0x30));
+                        ui.label(RichText::new("LIVE in OBS – UNLOCKED, moves go out").size(12.0).strong().color(Color32::from_rgb(0xff, 0xa0, 0x30)))
+                            .on_hover_text("Unlocked by double-clicking the camera name. Click any camera name to lock it again.");
+                    } else if self.live_in_obs(active).is_some() {
+                        let text = if flash { "LIVE in OBS – not moved" } else { "LIVE in OBS – moving blocked (double-click its name to allow)" };
                         let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
                         ui.painter().circle_filled(r.center(), 5.0, LIVE_RED_BRIGHT);
                         ui.label(RichText::new(text).size(12.0).strong().color(if flash { Color32::WHITE } else { LIVE_RED_BRIGHT }));
@@ -2088,6 +2517,8 @@ impl eframe::App for PtzApp {
         self.measure_layout(bottom_h);
         self.ui_macros_window(ctx);
         self.ui_obs_window(ctx);
+        self.tick_frame_job(&states);
+        self.ui_framing_window(ctx, &states);
         self.ui_windows(ctx);
     }
 }
@@ -2222,6 +2653,17 @@ fn pad_button_keyed(ui: &mut Ui, key: Option<&str>, held: bool, size: Vec2, icon
             p.line_segment([c + Vec2::new(0.0, s * 0.7), c + Vec2::new(0.0, s * 1.1)], Stroke::new(1.6_f32, col));
             p.line_segment([c + Vec2::new(-s * 0.8, s * 1.15), c + Vec2::new(s * 0.8, s * 1.15)], Stroke::new(1.6_f32, col));
         }
+        Icon::Frame => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 3.4, s * 2.3));
+            let k = s * 0.8;
+            let st = Stroke::new(1.6_f32, col);
+            for (corner, dx, dy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
+                p.line_segment([corner, corner + Vec2::new(k * dx, 0.0)], st);
+                p.line_segment([corner, corner + Vec2::new(0.0, k * dy)], st);
+            }
+            let inner = Rect::from_center_size(c + Vec2::new(s * 0.35, -s * 0.15), Vec2::new(s * 1.3, s * 0.85));
+            p.rect_stroke(inner, 0.0, Stroke::new(1.3_f32, col), egui::StrokeKind::Inside);
+        }
         Icon::Label(t) => {
             p.text(c, Align2::CENTER_CENTER, t, FontId::proportional(13.0), col);
         }
@@ -2242,7 +2684,7 @@ fn elide(s: &str, max_w: f32) -> String {
 
 #[cfg(test)]
 mod hold_tests {
-    use eframe::egui::{self, Pos2, Sense, Vec2};
+    use eframe::egui::{self, Sense, Vec2};
 
     /// Simulated frames: press a click-and-drag button, then keep holding while the mouse wobbles
     /// a little / time passes / something appears above it. Reports whether the UI library still
@@ -2251,7 +2693,7 @@ mod hold_tests {
         let ctx = egui::Context::default();
         let mut t = 0.0;
         let mut still_down = true;
-        let pos = Pos2::new(60.0, 60.0);
+        let pos = egui::Pos2::new(60.0, 60.0);
         for frame in 0..40 {
             let mut events = vec![];
             if frame == 1 {
@@ -2265,7 +2707,7 @@ mod hold_tests {
                 events.push(egui::Event::PointerMoved(p));
             }
             t += secs / 40.0;
-            let input = egui::RawInput { time: Some(t), events, screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))), ..Default::default() };
+            let input = egui::RawInput { time: Some(t), events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(400.0))), ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if shift_ids && frame > 10 {
@@ -2317,7 +2759,7 @@ fn moves_camera(c: &Cmd) -> bool {
     match c {
         Cmd::PanTiltDrive { pan_dir, tilt_dir, .. } => *pan_dir != 0 || *tilt_dir != 0,
         Cmd::ZoomDrive { dir, .. } | Cmd::FocusDrive { dir, .. } => *dir != 0,
-        Cmd::StepPanTilt { .. } | Cmd::StepZoom(_) | Cmd::StepFocus(_) | Cmd::RecallPreset { .. } | Cmd::SetAutoFocus(_) => true,
+        Cmd::StepPanTilt { .. } | Cmd::StepZoom(_) | Cmd::StepFocus(_) | Cmd::RecallPreset { .. } | Cmd::SetAutoFocus(_) | Cmd::FrameTo { .. } => true,
         Cmd::Send(b) => {
             let stop = *b == visca::pan_tilt_stop();
             !stop && ((b.len() > 3 && b[1] == 0x01 && b[2] == 0x06) || *b == visca::osd_menu())
@@ -2358,5 +2800,44 @@ mod obs_block_tests {
         ] {
             assert!(!moves_camera(&c), "should go through: {c:?}");
         }
+    }
+}
+#[cfg(test)]
+mod scaled_popup_tests {
+    use eframe::egui::{self, emath::TSTransform, Pos2, Rect, Sense, Vec2};
+
+    /// The click-to-frame window draws its contents in a layer scaled to its monitor. A press at
+    /// a screen point must come back as the matching point in the (unscaled) layout, so a box
+    /// dragged on the picture is where it looks.
+    #[test]
+    fn pointer_lands_in_scaled_layer() {
+        let ctx = egui::Context::default();
+        let scale = 0.5f32;
+        let mut seen = None;
+        for frame in 0..6 {
+            let mut events = vec![];
+            // Screen point (100, 60) = layout point (200, 120) at half scale.
+            let pos = Pos2::new(100.0, 60.0);
+            if frame >= 3 {
+                events.push(egui::Event::PointerMoved(pos));
+            }
+            if frame == 4 {
+                events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            }
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                let full = Rect::from_min_size(Pos2::ZERO, ctx.screen_rect().size() / scale);
+                let area = egui::Area::new(egui::Id::new("a")).fixed_pos(Pos2::ZERO).order(egui::Order::Background).show(ctx, |ui| {
+                    ui.set_clip_rect(full);
+                    let (_r, resp) = ui.allocate_exact_size(full.size(), Sense::click_and_drag());
+                    if resp.is_pointer_button_down_on() {
+                        seen = resp.interact_pointer_pos();
+                    }
+                });
+                ctx.set_transform_layer(area.response.layer_id, TSTransform::from_scaling(scale));
+            });
+        }
+        let p = seen.expect("press not seen on the scaled layer");
+        assert!((p.x - 200.0).abs() < 0.5 && (p.y - 120.0).abs() < 0.5, "{p:?}");
     }
 }

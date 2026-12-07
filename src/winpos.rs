@@ -186,6 +186,111 @@ mod imp {
         unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 || (GetAsyncKeyState(0x02) as u16 & 0x8000) != 0 }
     }
 
+    // ---- pop-up windows (click-to-frame) -----------------------------------------------------
+    // The same cure as the main window: the window library's own handling of a scale change
+    // made the window bounce or stick at the monitor edge, so the pop-up takes the rectangle
+    // Windows suggests, and its contents are scaled to the monitor by the app (see app.rs).
+
+    static POPUP_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static POPUP_DPI: AtomicU32 = AtomicU32::new(96);
+    /// The pop-up's smallest size at 100 % (points).
+    static POPUP_MIN: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        match msg {
+            WM_DPICHANGED => {
+                POPUP_DPI.store((wparam & 0xFFFF) as u32, Ordering::Relaxed);
+                let r = *(lparam as *const RECT);
+                SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                return 0;
+            }
+            WM_GETMINMAXINFO => {
+                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let packed = POPUP_MIN.load(Ordering::Relaxed);
+                let (mw, mh) = ((packed >> 16) as f32, (packed & 0xFFFF) as f32);
+                if mw > 0.0 {
+                    let s = POPUP_DPI.load(Ordering::Relaxed) as f32 / 96.0;
+                    let (ex, ey) = frame_extra(hwnd);
+                    let mmi = &mut *(lparam as *mut MINMAXINFO);
+                    mmi.ptMinTrackSize.x = (mw * s) as i32 + ex;
+                    mmi.ptMinTrackSize.y = (mh * s) as i32 + ey;
+                }
+                return res;
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> windows_sys::Win32::Foundation::BOOL {
+        (*(lparam as *mut Vec<HWND>)).push(hwnd);
+        1
+    }
+
+    /// Find this app's pop-up window whose title starts with `title_prefix`, take over its
+    /// monitor changes and minimum size (`min_w` x `min_h` points at 100 %), and return the
+    /// scaling of the monitor it's on (1.0 = 100 %).
+    pub fn track_popup(title_prefix: &str, min_w: u16, min_h: u16) -> Option<f32> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
+        let main = HWND_VALUE.load(Ordering::Relaxed);
+        if main == 0 {
+            return None;
+        }
+        POPUP_MIN.store(((min_w as u32) << 16) | min_h as u32, Ordering::Relaxed);
+        unsafe {
+            let thread = GetWindowThreadProcessId(main as HWND, std::ptr::null_mut());
+            let mut wins: Vec<HWND> = Vec::new();
+            EnumThreadWindows(thread, Some(collect), &mut wins as *mut Vec<HWND> as LPARAM);
+            let want: Vec<u16> = title_prefix.encode_utf16().collect();
+            let found = wins.into_iter().find(|&h| {
+                if h as usize == main || IsWindowVisible(h) == 0 {
+                    return false;
+                }
+                let mut buf = [0u16; 256];
+                let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+                buf[..n].starts_with(&want)
+            })?;
+            if POPUP_HWND.load(Ordering::Relaxed) != found as usize {
+                // A new pop-up window (it's made again each time it's opened).
+                let dpi = GetDpiForWindow(found);
+                POPUP_DPI.store(if dpi > 0 { dpi } else { 96 }, Ordering::Relaxed);
+                SetWindowSubclass(found, Some(popup_proc), 0x5054_5A32, 0);
+                POPUP_HWND.store(found as usize, Ordering::Relaxed);
+            }
+        }
+        Some(POPUP_DPI.load(Ordering::Relaxed) as f32 / 96.0)
+    }
+
+    /// Check runs only: send the pop-up the message Windows sends on a monitor with `dpi`.
+    pub fn test_popup_dpi_change(dpi: u32, factor: f32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let h = POPUP_HWND.load(Ordering::Relaxed) as HWND;
+        if h.is_null() {
+            return;
+        }
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            let w = ((r.right - r.left) as f32 * factor) as i32;
+            let hh = ((r.bottom - r.top) as f32 * factor) as i32;
+            let suggested = RECT { left: r.left, top: r.top, right: r.left + w, bottom: r.top + hh };
+            SendMessageW(h, WM_DPICHANGED, (dpi | (dpi << 16)) as usize, &suggested as *const RECT as isize);
+        }
+    }
+
+    /// The pop-up's window rectangle in pixels (check runs only).
+    pub fn popup_rect() -> Option<(i32, i32, i32, i32)> {
+        let h = POPUP_HWND.load(Ordering::Relaxed) as HWND;
+        if h.is_null() {
+            return None;
+        }
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        }
+    }
+
     pub fn keep_on_screen(frame: &eframe::Frame) {
         let Some(hwnd) = hwnd_of(frame) else { return };
         unsafe {
@@ -219,7 +324,18 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{install, is_foreground, keep_on_screen, mouse_button_down, set_client_size, test_dpi_change};
+pub use imp::{install, is_foreground, keep_on_screen, mouse_button_down, popup_rect, set_client_size, test_dpi_change, test_popup_dpi_change, track_popup};
+
+#[cfg(not(windows))]
+pub fn track_popup(_title_prefix: &str, _min_w: u16, _min_h: u16) -> Option<f32> {
+    None
+}
+#[cfg(not(windows))]
+pub fn test_popup_dpi_change(_dpi: u32, _factor: f32) {}
+#[cfg(not(windows))]
+pub fn popup_rect() -> Option<(i32, i32, i32, i32)> {
+    None
+}
 
 #[cfg(not(windows))]
 pub fn is_foreground() -> bool {

@@ -202,6 +202,71 @@ a restart. Stored in `%APPDATA%\PTZ Control Rust\config.json`.
   computer's OBS" reads port and password from OBS's `plugin_config/obs-websocket/config.json`.
   Nothing in OBS is changed. Tests `watches_sources_in_program`, `wrong_password_is_reported`,
   `auth_matches_protocol_example`, `only_movement_is_blocked`; live read-only test `live_local_obs`.
+* **Preset focus (requested: "AF on before the move, then the preset's focus after")**: when a
+  preset has a saved focus, AF goes on (unlocking first if locked) before the move, so the lens
+  keeps focusing on the way; on arrival: AF off, the saved focus at once, then the lock and the
+  focus once more. App-made moves count as arrived the moment zoom and pan/tilt read the target
+  (no 0.6 s wait). Live on the fixed camera: unlock, AF on, recall; arrived 1.9 s; AF off and
+  focus-direct ~80 ms later, lock, focus again; ended at the saved focus 768 with AF off.
+* **Help > Instructions & Tips**: a scrolling window describing every part of the app.
+* **Click-to-frame** (requested; button next to the picture button, opens its own window, per
+  camera): "Set" takes the camera's `/snapshot.jpg` (1920x1080, ~0.4 s on all three cameras)
+  and stores pan/tilt/zoom (`%APPDATA%\PTZ Control Rust\frames\camera<n>.jpg`, `frames` in
+  config.json). Dragging a box: pan = ref + u x pan_span, tilt = ref + v x tilt_span (u, v =
+  box centre from picture centre as fractions), zoom so the box fills the view (the side that
+  fills first), AF on, pan/tilt at the Preset speed. A click only re-centres. The white box
+  shows where the camera points now. "Reset" forgets it; "Lens: 30x" = full optical zoom.
+  - Estimates before calibration: 60.7 x 34.1 deg view zoomed out, 14.4 units/deg, zoom curve
+    ln(mag) = ln(30) x pos^1.6.
+  - "Calibrate": pans ~1/5 picture, tilts ~1/5, zooms to +3000/+7000/+11000/+14000, a picture
+    each time, back to the reference. Pictures are compared by their edges (square-root
+    brightness, gradient, 3x3 blur, normalised) with correlation: plain brightness failed in the
+    person's dark room (lit stage only). Shift: best correlation over +-45 %; zoom: best scale
+    1-12x about the centre (zoom measured to be centred: fixed point within ~20 px of centre).
+  - Zoom curve = measured points joined by straight lines in ln(mag), ending at the lens's
+    full zoom: the side camera measured 1.39x @3000, 2.28-2.52x @7000, 4.3-4.6x @11000 (30x at
+    16384), which no simple formula fits (a power law gave 9.6x at full zoom).
+  - Live on the side camera (zoomed out reference, calibrated): pan span 901-907 units
+    (estimate 874), tilt span -552 (estimate -491); boxes 25 % and 30 % of the picture landed
+    within 2-3 % of the view in position and 2-11 % in zoom; a 10 % box (~10x) within ~15 % of
+    that tight view. Camera put back each time. Tests `measures_shift_and_zoom_from_pictures`,
+    `lens_curve_and_box_targets`; live `live_framing_calibration`.
+* **Click-to-frame window across monitors** (report: "same problem the main window had: doesn't
+  resize properly and gets stuck at the transition"): the pop-up gets the main window's cure.
+  winpos::track_popup finds it (this app's visible window titled "Click-to-frame…"), subclasses
+  it: WM_DPICHANGED -> apply Windows' suggested rectangle, not passed to the window library;
+  WM_GETMINMAXINFO -> 480 x 340 at that monitor's scaling (the library's own minimum size was
+  dropped, as for the main window). Its contents are drawn in one layer scaled by
+  monitor scaling x the main window's size preference / the library's (stale) scale, with the
+  clip rectangle set to the scaled window. Check run (PTZ_SAMPLE_FRAME + PTZ_TEST_POPUP_DPI):
+  simulated move from the person's 200 % screen to 100 %: 2026 x 1391 -> 1013 x 695, content
+  scale 1.00 -> 0.50, everything fits (captured). Test `pointer_lands_in_scaled_layer`: a press
+  maps to the right point of the scaled layout.
+* **Click-to-frame selection box** (report: stutters; the box starts further into the drag unless
+  the mouse is held still first): the box now runs from the exact press position to the
+  current / release position, read from the mouse button events themselves (before: the UI
+  library's "drag started", decided only after the mouse had moved a few pixels, a frame or
+  more later). A release within 4 px of the press is a click (re-centre). vsync is off: the
+  pop-up is drawn with the main window, and with vsync every frame waited for two screen
+  refreshes. While a box is drawn, redraws are capped at ~120/s. Check run with simulated mouse
+  drags on the pop-up (PTZ_TEST_FRAME_LOG): a slow drag (0.5 s pause after the press) and a fast
+  one (moving at once) both gave box 0.2988,0.4846 - 0.6006,0.8977. Idle CPU unchanged (18.8 %
+  of one core without vsync, 20.8 % with).
+* **Saving a preset always keeps a focus** (requested: also with AF on): the focus read after
+  the save is stored whatever the AF state; if it doesn't arrive within 3 s (busy camera), the
+  last focus reading is stored instead of none. Live with AF on, spare preset 60 (deleted after,
+  AF and focus restored): fixed camera saved 1691 (shown 1693), side camera 1220 (shown 1220).
+  Test `preset_save_always_keeps_a_focus`.
+* **Home** (button and shortcut): auto focus on first when it isn't (unlocking if needed), then
+  `81 01 06 04` (requested). Blocked like any move while live in OBS.
+* **Right-click speeds** (App Settings, requested): pan/tilt 1-24 (tilt capped at 20), zoom 1-7,
+  focus 1-7, each set separately; default 1 (the earlier fixed speed).
+* The **Window** menu was removed (its "Preview picture" duplicated the picture button).
+* **Unlocking a live camera** (requested): double-clicking a live camera's name lets it move
+  while live. Its button then flashes bright/dark red (twice a second) with an "UNLOCKED" tag,
+  and the status bar says "LIVE in OBS – UNLOCKED, moves go out" in orange. It locks again when
+  any camera name is clicked (also the selected one), when the selection changes on its own
+  (OBS Preview following, shortcut), or when the camera stops being live.
 * **Camera selection follows OBS's Preview** (OBS Link window, off by default): every 200 ms
   `GetCurrentPreviewScene`. Outside Studio Mode OBS answers it with an error (code 506): that
   means "no Preview", the selection is left alone and blocking keeps working (test

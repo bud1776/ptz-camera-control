@@ -89,6 +89,12 @@ pub fn save_thumbnail(address: String, path: std::path::PathBuf) {
     });
 }
 
+/// The camera's current still picture (`/snapshot.jpg`), decoded.
+pub fn snapshot(address: &str) -> Result<image::DynamicImage, String> {
+    let bytes = fetch(address)?;
+    image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).map_err(|e| format!("picture error: {e}"))
+}
+
 fn fetch(address: &str) -> Result<Vec<u8>, String> {
     let host = address.trim().split(':').next().unwrap_or("").to_string();
     let sock = format!("{host}:80")

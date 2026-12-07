@@ -36,6 +36,25 @@ pub struct PresetCfg {
     pub pos: Option<PresetPos>,
 }
 
+/// Click-to-frame reference for one camera: where it was when its wide picture was taken, and
+/// what calibration measured (None = estimated). See framing.rs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct FrameRef {
+    pub pan_tilt: Option<(i16, i16)>,
+    pub zoom: u16,
+    /// Pan / tilt units across the whole picture width / height (signed).
+    pub pan_span: Option<f32>,
+    pub tilt_span: Option<f32>,
+    /// Measured zoom curve: (zoom position, magnification vs. zoomed all the way out).
+    #[serde(default)]
+    pub zoom_curve: Option<Vec<(u16, f32)>>,
+    /// The lens's magnification at full zoom (30x when not set; the PT20X has 20x).
+    #[serde(default)]
+    pub full_zoom: Option<f32>,
+    #[serde(default)]
+    pub calibrated: bool,
+}
+
 /// A preset's position: pan/tilt (None on a zoom-only camera) and zoom.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct PresetPos {
@@ -115,6 +134,10 @@ pub struct Config {
     pub zoom_speed: u8,
     pub focus_speed: u8,
     pub preset_speed: u8,
+    /// Speeds used while the right mouse button holds a button (App Settings).
+    pub right_click_pan_tilt_speed: u8,
+    pub right_click_zoom_speed: u8,
+    pub right_click_focus_speed: u8,
     pub pan_tilt_lock: bool,
     pub step_pan: i32,
     pub step_tilt: i32,
@@ -158,6 +181,8 @@ pub struct Config {
     pub obs_links: Vec<String>,
     /// The selected camera follows OBS's Preview (Studio Mode).
     pub obs_follow_preview: bool,
+    /// Per camera slot: its click-to-frame picture's reference (None = not set).
+    pub frames: Vec<Option<FrameRef>>,
 }
 
 impl Default for Config {
@@ -173,6 +198,9 @@ impl Default for Config {
             zoom_speed: 5,
             focus_speed: 5,
             preset_speed: 12,
+            right_click_pan_tilt_speed: 1,
+            right_click_zoom_speed: 1,
+            right_click_focus_speed: 1,
             pan_tilt_lock: false,
             step_pan: 1,
             step_tilt: 1,
@@ -202,6 +230,7 @@ impl Default for Config {
             obs_password: String::new(),
             obs_links: vec![String::new(); CAMERA_SLOTS],
             obs_follow_preview: false,
+            frames: vec![None; CAMERA_SLOTS],
         }
     }
 }
@@ -218,6 +247,11 @@ impl Config {
         Self::path()
             .with_file_name("thumbs")
             .join(format!("camera{}_preset{}.png", cam + 1, preset + 1))
+    }
+
+    /// The click-to-frame picture of a camera slot.
+    pub fn frame_path(cam: usize) -> PathBuf {
+        Self::path().with_file_name("frames").join(format!("camera{}.jpg", cam + 1))
     }
 
     pub fn load() -> Config {
@@ -237,6 +271,7 @@ impl Config {
         self.cameras.truncate(CAMERA_SLOTS);
         // A fresh install starts with no cameras: Settings > Camera Setup.
         self.obs_links.resize(CAMERA_SLOTS, String::new());
+        self.frames.resize(CAMERA_SLOTS, None);
         if self.obs_port == 0 {
             self.obs_port = 4455;
         }

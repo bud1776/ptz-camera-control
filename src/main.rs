@@ -4,6 +4,8 @@ mod app;
 mod camera;
 mod config;
 mod dropdown;
+mod framing;
+mod help;
 mod hotkeys;
 mod obs;
 mod preview;
@@ -41,7 +43,13 @@ fn main() -> eframe::Result<()> {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // No waiting for the screen's refresh: the click-to-frame window is drawn together with the
+    // main window, and with vsync each frame waited for two refreshes (half the frame rate and
+    // a stuttering selection box). The app only draws when something changes, so this doesn't
+    // make it busy.
+    // (PTZ_VSYNC=1 turns it back on, for comparing.)
+    let vsync = std::env::var_os("PTZ_VSYNC").is_some();
+    let options = eframe::NativeOptions { viewport, vsync, ..Default::default() };
     eframe::run_native(
         "PTZ Camera Control",
         options,
